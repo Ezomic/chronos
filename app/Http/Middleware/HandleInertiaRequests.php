@@ -36,6 +36,17 @@ class HandleInertiaRequests extends Middleware
      */
     public function share(Request $request): array
     {
+        $user = $request->user();
+
+        // Both portal props read one lookup, so a slow ID costs its timeouts once per request.
+        $portal = null;
+        /** @return array{apps: array<mixed>, categories: array<mixed>} */
+        $portalFor = function () use ($user, &$portal): array {
+            return $portal ??= $user === null
+                ? ['apps' => [], 'categories' => []]
+                : app(IdPortalClient::class)->appsFor($user);
+        };
+
         return [
             ...parent::share($request),
             'name' => config('app.name'),
@@ -46,12 +57,8 @@ class HandleInertiaRequests extends Middleware
             // Labels for the "open the thing this event came from" link, so
             // onboarding a consumer app stays a config change.
             'eventSourceLabels' => config('chronos.consumers'),
-            'portalApps' => fn () => $request->user() === null
-                ? []
-                : app(IdPortalClient::class)->appsFor($request->user())['apps'],
-            'portalCategories' => fn () => $request->user() === null
-                ? []
-                : app(IdPortalClient::class)->appsFor($request->user())['categories'],
+            'portalApps' => fn () => $portalFor()['apps'],
+            'portalCategories' => fn () => $portalFor()['categories'],
         ];
     }
 }
