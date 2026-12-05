@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Actions\ListOccurrencesAction;
 use App\Concerns\InteractsWithCurrentUser;
 use App\Models\Calendar;
 use App\Models\Event;
-use App\Services\Calendar\RecurrenceExpander;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -19,7 +19,7 @@ class CalendarController extends Controller
 {
     use InteractsWithCurrentUser;
 
-    public function __construct(private readonly RecurrenceExpander $expander) {}
+    public function __construct(private readonly ListOccurrencesAction $listOccurrences) {}
 
     /**
      * Render the calendar. The view and anchor date live in the URL
@@ -56,50 +56,15 @@ class CalendarController extends Controller
         $from = $gridStart->subDay();
         $to = $gridEnd->addDay();
 
-        $ownedVisible = fn (Builder $query) => $query
-            ->where('user_id', $this->currentUser()->id)
-            ->where('is_visible', true);
-
-        $searchScope = fn (Builder $query) => $query->where(fn (Builder $inner) => $inner
+        $searchScope = $search === '' ? null : fn (Builder $query) => $query->where(fn (Builder $inner) => $inner
             ->where('title', 'like', "%{$search}%")
             ->orWhere('location', 'like', "%{$search}%")
             ->orWhere('description', 'like', "%{$search}%"));
 
-        // Non-recurring events overlapping the window.
-        $single = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNull('rrule')
-            ->where('starts_at', '<', $to)
-            ->where('ends_at', '>', $from)
-            ->when($search !== '', $searchScope)
-            ->with(['calendar:id,name,color,is_writable', 'reminders'])
-            ->get();
-
-        // Recurring masters whose series could produce an occurrence in the
-        // window (anchored before the window ends); expanded below.
-        $recurring = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNotNull('rrule')
-            ->where('starts_at', '<', $to)
-            ->when($search !== '', $searchScope)
-            ->with(['calendar:id,name,color,is_writable', 'overrides', 'reminders'])
-            ->get();
-
-        $events = collect();
-
-        foreach ($single as $event) {
-            /** @var Event $event */
-            $events->push($this->serializeOccurrence($event, $event->starts_at, $event->ends_at));
-        }
-
-        /** @var Event $master */
-        foreach ($recurring as $master) {
-            foreach ($this->expander->expand($master, $from, $to) as $occurrence) {
-                $events->push($this->serializeOccurrence($master, $occurrence['starts_at'], $occurrence['ends_at']));
-            }
-        }
-
-        $events = $events->sortBy('starts_at')->values();
+        $events = collect($this->listOccurrences->handle($this->currentUser()->id, $from, $to, scope: $searchScope, with: ['reminders']))
+            ->map(fn (array $occurrence): array => $this->serializeOccurrence($occurrence['event'], $occurrence['starts_at'], $occurrence['ends_at']))
+            ->sortBy('starts_at')
+            ->values();
 
         $calendars = $this->currentUser()->calendars()
             ->where('is_writable', true)

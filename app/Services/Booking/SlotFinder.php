@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services\Booking;
 
+use App\Actions\ListOccurrencesAction;
 use App\Models\BookingType;
-use App\Models\Event;
-use App\Services\Calendar\RecurrenceExpander;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
 /**
@@ -19,7 +19,7 @@ use Illuminate\Support\Collection;
  */
 class SlotFinder
 {
-    public function __construct(private readonly RecurrenceExpander $expander) {}
+    public function __construct(private readonly ListOccurrencesAction $listOccurrences) {}
 
     /**
      * @return Collection<int, CarbonImmutable>
@@ -120,51 +120,19 @@ class SlotFinder
     {
         // An all-day event is stored as a floating UTC date and blocks the
         // owner's local day, which can start a few hours either side of it.
-        $wideFrom = $from->subDay();
-        $wideTo = $to->addDay();
-
-        $events = Event::query()
-            ->whereHas('calendar', fn ($query) => $query->where('user_id', $type->user_id))
-            ->where('is_free', false)
-            ->where('starts_at', '<', $wideTo)
-            ->where(fn ($query) => $query
-                ->whereNotNull('rrule')
-                ->orWhere('ends_at', '>', $wideFrom))
-            ->with('overrides')
-            ->get();
-
-        $busy = [];
-
-        foreach ($events as $event) {
-            foreach ($this->occurrences($event, $wideFrom, $wideTo) as [$starts, $ends]) {
-                $busy[] = $event->all_day
-                    ? $this->wholeDays($type, $starts, $ends)
-                    : [$starts->getTimestamp(), $ends->getTimestamp()];
-            }
-        }
-
-        return $busy;
-    }
-
-    /**
-     * @return array<int, array{CarbonImmutable, CarbonImmutable}>
-     */
-    private function occurrences(Event $event, CarbonImmutable $from, CarbonImmutable $to): array
-    {
-        if ($event->rrule === null) {
-            return [[CarbonImmutable::instance($event->starts_at), CarbonImmutable::instance($event->ends_at)]];
-        }
-
-        // An occurrence starting before the window can still run into it, and
-        // the expander only yields those that start inside.
-        $reach = max((int) $event->starts_at->diffInSeconds($event->ends_at), 86400);
+        $occurrences = $this->listOccurrences->handle(
+            $type->user_id,
+            $from->subDay(),
+            $to->addDay(),
+            visibleOnly: false,
+            scope: fn (Builder $query) => $query->where('is_free', false),
+        );
 
         return array_map(
-            fn (array $occurrence): array => [
-                CarbonImmutable::instance($occurrence['starts_at']),
-                CarbonImmutable::instance($occurrence['ends_at']),
-            ],
-            $this->expander->expand($event, $from->subSeconds($reach), $to),
+            fn (array $occurrence): array => $occurrence['event']->all_day
+                ? $this->wholeDays($type, $occurrence['starts_at'], $occurrence['ends_at'])
+                : [$occurrence['starts_at']->getTimestamp(), $occurrence['ends_at']->getTimestamp()],
+            $occurrences,
         );
     }
 

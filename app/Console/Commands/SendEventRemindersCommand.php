@@ -18,6 +18,8 @@ class SendEventRemindersCommand extends Command
 
     protected $description = 'Notify owners of upcoming events whose reminder time has arrived';
 
+    private const GRACE_MINUTES = 2;
+
     public function __construct(private readonly RecurrenceExpander $expander)
     {
         parent::__construct();
@@ -32,19 +34,24 @@ class SendEventRemindersCommand extends Command
         // offset. Scope queries to that window, then confirm each in PHP.
         $horizon = $now->addMinutes(max(Event::REMINDER_CHOICES));
 
-        $sent = $this->remindSingleEvents($now, $horizon)
-            + $this->remindRecurringEvents($now, $horizon);
+        // Look back a little too, so a run that starts late (a slow previous
+        // run, withoutOverlapping) still sends a reminder whose start just
+        // passed. sent_at and sent_for keep that from sending twice.
+        $since = $now->subMinutes(self::GRACE_MINUTES);
+
+        $sent = $this->remindSingleEvents($now, $since, $horizon)
+            + $this->remindRecurringEvents($now, $since, $horizon);
 
         $this->info("Sent {$sent} reminder(s).");
 
         return self::SUCCESS;
     }
 
-    private function remindSingleEvents(CarbonImmutable $now, CarbonImmutable $horizon): int
+    private function remindSingleEvents(CarbonImmutable $now, CarbonImmutable $since, CarbonImmutable $horizon): int
     {
         $reminders = $this->reminders(fn (Builder $query) => $query
             ->whereNull('rrule')
-            ->where('starts_at', '>=', $now)
+            ->where('starts_at', '>=', $since)
             ->where('starts_at', '<=', $horizon))
             ->whereNull('sent_at');
 
@@ -75,11 +82,18 @@ class SendEventRemindersCommand extends Command
      * sent_for tracks the last occurrence that reminder covered, so each
      * occurrence fires once per reminder rather than once per event.
      */
-    private function remindRecurringEvents(CarbonImmutable $now, CarbonImmutable $horizon): int
+    private function remindRecurringEvents(CarbonImmutable $now, CarbonImmutable $since, CarbonImmutable $horizon): int
     {
         $sent = 0;
 
-        foreach ($this->reminders(fn (Builder $query) => $query->whereNotNull('rrule'))->get() as $reminder) {
+        $reminders = $this->reminders(fn (Builder $query) => $query
+            ->whereNotNull('rrule')
+            ->where('starts_at', '<=', $horizon)
+            ->where(fn (Builder $active) => $active
+                ->whereNull('recurrence_ends_at')
+                ->orWhere('recurrence_ends_at', '>=', $since)));
+
+        foreach ($reminders->get() as $reminder) {
             $event = $reminder->event;
             $user = $event?->calendar?->user;
 
@@ -87,7 +101,7 @@ class SendEventRemindersCommand extends Command
                 continue;
             }
 
-            foreach ($this->expander->expand($event, $now, $horizon) as $occurrence) {
+            foreach ($this->expander->expand($event, $since, $horizon) as $occurrence) {
                 $start = $occurrence['starts_at'];
 
                 $alreadySent = $reminder->sent_for !== null

@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use App\Observers\EventObserver;
 use Database\Factories\EventFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -23,6 +25,7 @@ use Illuminate\Support\Carbon;
  * @property bool $is_free
  * @property string $timezone
  * @property string|null $rrule
+ * @property Carbon|null $recurrence_ends_at
  * @property int|null $overrides_event_id
  * @property Carbon|null $overrides_starts_at
  * @property array<int, string>|null $excluded_dates
@@ -57,6 +60,7 @@ use Illuminate\Support\Carbon;
     'source_id',
     'source_url',
 ])]
+#[ObservedBy(EventObserver::class)]
 class Event extends Model
 {
     /** Minutes-before-start a reminder may be set to. */
@@ -114,6 +118,7 @@ class Event extends Model
             'all_day' => 'boolean',
             'is_free' => 'boolean',
             'overrides_starts_at' => 'datetime',
+            'recurrence_ends_at' => 'datetime',
             'excluded_dates' => 'array',
         ];
     }

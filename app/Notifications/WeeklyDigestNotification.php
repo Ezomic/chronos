@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use Carbon\CarbonInterface;
+use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
-class WeeklyDigestNotification extends Notification
+class WeeklyDigestNotification extends Notification implements ShouldQueue
 {
+    use Queueable;
+
     /**
      * @param  array<int, array{title: string, starts_at: CarbonInterface, all_day: bool, location: string|null, timezone: string}>  $items
      */

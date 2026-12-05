@@ -5,7 +5,10 @@ use App\Models\Event;
 use App\Models\EventReminder;
 use App\Models\User;
 use App\Notifications\EventReminderNotification;
+use App\Services\Calendar\RecurrenceExpander;
+use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Queue;
 
 /**
  * @param  array<int, int>  $minutes
@@ -279,6 +282,83 @@ it('does not send a recurring reminder that is not yet due', function () {
     $this->artisan('chronos:send-reminders')->assertSuccessful();
 
     Notification::assertNothingSent();
+});
+
+it('still sends an unsent reminder whose start just passed, once', function () {
+    Notification::fake();
+
+    $user = User::factory()->create();
+    $calendar = Calendar::factory()->for($user)->create();
+    $event = eventWithReminders($calendar, [0], [
+        'starts_at' => now()->subMinute(),
+        'ends_at' => now()->addMinutes(29),
+    ]);
+
+    $this->artisan('chronos:send-reminders')->assertSuccessful();
+
+    Notification::assertSentToTimes($user, EventReminderNotification::class, 1);
+    expect($event->fresh()->reminders->first()->sent_at)->not->toBeNull();
+
+    Notification::fake();
+    $this->artisan('chronos:send-reminders')->assertSuccessful();
+    Notification::assertNothingSent();
+});
+
+it('still sends a recurring occurrence whose start just passed, once', function () {
+    Notification::fake();
+
+    $user = User::factory()->create();
+    $calendar = Calendar::factory()->for($user)->create();
+    $start = now()->subMinute()->startOfMinute();
+    $event = eventWithReminders($calendar, [0], [
+        'timezone' => 'UTC',
+        'starts_at' => $start->subWeek(),
+        'ends_at' => $start->subWeek()->addMinutes(30),
+        'rrule' => 'FREQ=WEEKLY',
+    ]);
+
+    $this->artisan('chronos:send-reminders')->assertSuccessful();
+
+    Notification::assertSentToTimes($user, EventReminderNotification::class, 1);
+    expect($event->fresh()->reminders->first()->sent_for?->equalTo($start))->toBeTrue();
+
+    Notification::fake();
+    $this->artisan('chronos:send-reminders')->assertSuccessful();
+    Notification::assertNothingSent();
+});
+
+it('does not scan a series that has ended', function () {
+    Notification::fake();
+
+    $user = User::factory()->create();
+    $calendar = Calendar::factory()->for($user)->create();
+    eventWithReminders($calendar, [10], [
+        'starts_at' => now()->subYear(),
+        'ends_at' => now()->subYear()->addHour(),
+        'rrule' => 'FREQ=DAILY;COUNT=5',
+    ]);
+
+    $expander = $this->partialMock(RecurrenceExpander::class);
+    $expander->shouldNotReceive('expand');
+
+    $this->artisan('chronos:send-reminders')->assertSuccessful();
+
+    Notification::assertNothingSent();
+});
+
+it('queues the reminder', function () {
+    Queue::fake();
+
+    $user = User::factory()->create();
+    $calendar = Calendar::factory()->for($user)->create();
+    eventWithReminders($calendar, [15], [
+        'starts_at' => now()->addMinutes(10),
+        'ends_at' => now()->addMinutes(40),
+    ]);
+
+    $this->artisan('chronos:send-reminders')->assertSuccessful();
+
+    Queue::assertPushed(SendQueuedNotifications::class, fn (SendQueuedNotifications $job): bool => $job->notification instanceof EventReminderNotification);
 });
 
 it('deletes an event reminders with it', function () {
