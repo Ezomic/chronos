@@ -68,6 +68,18 @@ class SsoLoginTest extends TestCase
         $this->assertSame(1, User::count());
     }
 
+    public function test_it_never_hands_an_account_linked_to_another_subject_to_whoever_has_its_email(): void
+    {
+        $other = User::factory()->create(['email' => 'robbin@example.com', 'idp_id' => '7']);
+
+        $this->mockSocialite(fn ($provider) => $provider->shouldReceive('user')->andReturn($this->fakeIdUser()));
+
+        $this->get(route('sso.callback'))->assertForbidden();
+
+        $this->assertGuest();
+        $this->assertSame('7', $other->fresh()->idp_id);
+    }
+
     public function test_it_denies_a_user_without_access(): void
     {
         $this->mockSocialite(fn ($provider) => $provider->shouldReceive('user')->andThrow(new AccessDeniedException('nope')));
