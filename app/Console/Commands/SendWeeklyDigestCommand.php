@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Actions\ListOccurrencesAction;
 use App\Models\Event;
 use App\Models\User;
 use App\Notifications\WeeklyDigestNotification;
-use App\Services\Calendar\RecurrenceExpander;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Console\Command;
-use Illuminate\Database\Eloquent\Builder;
 
 class SendWeeklyDigestCommand extends Command
 {
@@ -19,7 +18,7 @@ class SendWeeklyDigestCommand extends Command
 
     protected $description = 'Email each user a summary of the coming week\'s events';
 
-    public function __construct(private readonly RecurrenceExpander $expander)
+    public function __construct(private readonly ListOccurrencesAction $listOccurrences)
     {
         parent::__construct();
     }
@@ -57,34 +56,10 @@ class SendWeeklyDigestCommand extends Command
      */
     private function weekItems(User $user, CarbonImmutable $weekStart, CarbonImmutable $weekEnd): array
     {
-        $ownedVisible = fn (Builder $query) => $query
-            ->where('user_id', $user->id)
-            ->where('is_visible', true);
-
-        $single = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNull('rrule')
-            ->where('starts_at', '<', $weekEnd)
-            ->where('ends_at', '>', $weekStart)
-            ->get();
-
-        $recurring = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNotNull('rrule')
-            ->where('starts_at', '<', $weekEnd)
-            ->get();
-
-        $items = [];
-
-        foreach ($single as $event) {
-            $items[] = $this->item($event, $event->starts_at);
-        }
-
-        foreach ($recurring as $master) {
-            foreach ($this->expander->expand($master, $weekStart, $weekEnd) as $occurrence) {
-                $items[] = $this->item($master, $occurrence['starts_at']);
-            }
-        }
+        $items = array_map(
+            fn (array $occurrence): array => $this->item($occurrence['event'], $occurrence['starts_at']),
+            $this->listOccurrences->handle($user->id, $weekStart, $weekEnd),
+        );
 
         usort($items, fn ($a, $b) => $a['starts_at']->getTimestamp() <=> $b['starts_at']->getTimestamp());
 

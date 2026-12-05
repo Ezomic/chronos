@@ -4,14 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Actions\ListOccurrencesAction;
 use App\Concerns\InteractsWithCurrentUser;
 use App\Models\Calendar;
 use App\Models\Event;
 use App\Models\User;
-use App\Services\Calendar\RecurrenceExpander;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
-use Illuminate\Database\Eloquent\Builder;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -19,7 +18,7 @@ class DashboardController extends Controller
 {
     use InteractsWithCurrentUser;
 
-    public function __construct(private readonly RecurrenceExpander $expander) {}
+    public function __construct(private readonly ListOccurrencesAction $listOccurrences) {}
 
     public function index(): Response
     {
@@ -52,36 +51,10 @@ class DashboardController extends Controller
      */
     private function occurrences(User $user, CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $ownedVisible = fn (Builder $query) => $query
-            ->where('user_id', $user->id)
-            ->where('is_visible', true);
-
-        $single = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNull('rrule')
-            ->where('starts_at', '<', $to)
-            ->where('ends_at', '>', $from)
-            ->with('calendar:id,color')
-            ->get();
-
-        $recurring = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNotNull('rrule')
-            ->where('starts_at', '<', $to)
-            ->with(['calendar:id,color', 'overrides'])
-            ->get();
-
-        $occurrences = [];
-
-        foreach ($single as $event) {
-            $occurrences[] = [$event, CarbonImmutable::instance($event->starts_at)];
-        }
-
-        foreach ($recurring as $master) {
-            foreach ($this->expander->expand($master, $from, $to) as $occurrence) {
-                $occurrences[] = [$master, CarbonImmutable::instance($occurrence['starts_at'])];
-            }
-        }
+        $occurrences = array_map(
+            fn (array $occurrence): array => [$occurrence['event'], $occurrence['starts_at']],
+            $this->listOccurrences->handle($user->id, $from, $to),
+        );
 
         usort($occurrences, fn ($a, $b) => $a[1]->getTimestamp() <=> $b[1]->getTimestamp());
 

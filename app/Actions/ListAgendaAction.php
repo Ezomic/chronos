@@ -6,14 +6,12 @@ namespace App\Actions;
 
 use App\Models\Event;
 use App\Models\User;
-use App\Services\Calendar\RecurrenceExpander;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
-use Illuminate\Database\Eloquent\Builder;
 
 class ListAgendaAction
 {
-    public function __construct(private readonly RecurrenceExpander $expander) {}
+    public function __construct(private readonly ListOccurrencesAction $listOccurrences) {}
 
     /**
      * The user's occurrences that overlap [from, to), sorted by start. Hidden
@@ -23,45 +21,13 @@ class ListAgendaAction
      */
     public function handle(User $user, CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $ownedVisible = fn (Builder $query) => $query
-            ->where('user_id', $user->id)
-            ->where('is_visible', true);
+        $items = [];
 
         // All-day events are floating dates stored as midnight UTC, so they can
         // sit up to a day away from the user's zone. Pad the query by a day and
         // decide overlap precisely below.
-        $queryFrom = $from->subDay();
-        $queryTo = $to->addDay();
-
-        $single = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNull('rrule')
-            ->where('starts_at', '<', $queryTo)
-            ->where('ends_at', '>', $queryFrom)
-            ->with('calendar:id,name,color')
-            ->get();
-
-        $recurring = Event::query()
-            ->whereHas('calendar', $ownedVisible)
-            ->whereNotNull('rrule')
-            ->where('starts_at', '<', $queryTo)
-            ->with(['calendar:id,name,color', 'overrides'])
-            ->get();
-
-        $items = [];
-
-        foreach ($single as $event) {
-            $this->push($items, $event, $event->starts_at, $event->ends_at, $user, $from, $to);
-        }
-
-        foreach ($recurring as $master) {
-            // The expander matches on an occurrence's start, so widen the window
-            // by the series' duration to catch one that began before `from`.
-            $duration = (int) $master->starts_at->diffInSeconds($master->ends_at, true);
-
-            foreach ($this->expander->expand($master, $queryFrom->subSeconds($duration), $queryTo) as $occurrence) {
-                $this->push($items, $master, $occurrence['starts_at'], $occurrence['ends_at'], $user, $from, $to);
-            }
+        foreach ($this->listOccurrences->handle($user->id, $from->subDay(), $to->addDay()) as $occurrence) {
+            $this->push($items, $occurrence['event'], $occurrence['starts_at'], $occurrence['ends_at'], $user, $from, $to);
         }
 
         usort($items, fn (array $a, array $b): int => [$a['start'], $a['end'], $a['event_id']]
