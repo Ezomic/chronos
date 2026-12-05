@@ -5,6 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Actions\CreateEventAction;
+use App\Actions\DeleteEventAction;
+use App\Actions\DeleteOccurrenceAction;
+use App\Actions\OverrideOccurrenceAction;
+use App\Actions\RestoreEventAction;
+use App\Actions\UpdateEventAction;
 use App\Concerns\InteractsWithCurrentUser;
 use App\Concerns\ResolvesEventTimes;
 use App\Concerns\ValidatesRecurrence;
@@ -14,7 +19,6 @@ use App\Models\Calendar;
 use App\Models\Event;
 use App\Services\Calendar\ClashDetector;
 use Carbon\CarbonImmutable;
-use Carbon\CarbonInterface;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -62,17 +66,15 @@ class EventController extends Controller
         return back();
     }
 
-    public function update(UpdateEventRequest $request, Event $event): RedirectResponse
-    {
+    public function update(
+        UpdateEventRequest $request,
+        Event $event,
+        UpdateEventAction $updateEvent,
+        OverrideOccurrenceAction $overrideOccurrence,
+    ): RedirectResponse {
         abort_unless($this->currentUser()->can('update', $event), 403);
 
         $calendar = Calendar::findOrFail($request->integer('calendar_id'));
-
-        if ($this->targetsOneOccurrence($request, $event)) {
-            $this->warnAboutClashes($this->writeOverride($request, $event, $calendar));
-
-            return back();
-        }
 
         [$startsAt, $endsAt, $timezone] = $this->resolveEventTimes(
             $request->boolean('all_day'),
@@ -81,10 +83,7 @@ class EventController extends Controller
             $request->string('ends_at')->toString(),
         );
 
-        $reminders = $this->requestedReminders($request);
-        $moved = ! $startsAt->equalTo($event->starts_at);
-
-        $event->forceFill([
+        $attributes = [
             'calendar_id' => $calendar->id,
             'title' => $request->string('title')->toString(),
             'description' => $request->input('description'),
@@ -93,84 +92,54 @@ class EventController extends Controller
             'ends_at' => $endsAt,
             'all_day' => $request->boolean('all_day'),
             'timezone' => $timezone,
-            'rrule' => $this->buildRrule($request, $timezone, $startsAt),
-        ])->save();
+        ];
 
-        $this->syncReminders($event, $reminders);
+        $saved = $this->targetsOneOccurrence($request, $event)
+            ? $overrideOccurrence->handle(
+                $event,
+                $this->occurrenceStart($request),
+                $attributes,
+                $this->requestedReminders($request),
+            )
+            : $updateEvent->handle(
+                $event,
+                [...$attributes, 'rrule' => $this->buildRrule($request, $timezone, $startsAt)],
+                $this->requestedReminders($request),
+            );
 
-        // A moved event has to remind again rather than stay silent on a stamp
-        // from where it used to be.
-        if ($moved) {
-            $event->reminders()->update(['sent_at' => null, 'sent_for' => null]);
-        }
-
-        $this->warnAboutClashes($event);
+        $this->warnAboutClashes($saved);
 
         return back();
     }
 
-    public function destroy(Request $request, Event $event): RedirectResponse
-    {
+    public function destroy(
+        Request $request,
+        Event $event,
+        DeleteEventAction $deleteEvent,
+        DeleteOccurrenceAction $deleteOccurrence,
+    ): RedirectResponse {
         abort_unless($this->currentUser()->can('delete', $event), 403);
 
-        // Deleting an override on its own would let its series generate the
-        // occurrence again, so the original start is excluded as well.
-        if ($event->overrides_event_id !== null) {
-            $this->excludeOccurrence($event->overriddenSeries, $event->overrides_starts_at);
-            $event->delete();
-
-            return $this->deleted($event);
-        }
-
-        if ($this->targetsOneOccurrence($request, $event)) {
-            $start = $this->occurrenceStart($request);
-
-            // Any edit the user had made to this occurrence goes with it.
-            $event->overrides()->where('overrides_starts_at', $start)->forceDelete();
-            $this->excludeOccurrence($event, $start);
+        if ($event->overrides_event_id === null && $this->targetsOneOccurrence($request, $event)) {
+            $deleteOccurrence->handle($event, $this->occurrenceStart($request));
 
             return back();
         }
 
-        // A soft delete does not fire the foreign key cascade, so the series'
-        // overrides have to come along by hand.
-        $event->overrides()->delete();
-        $event->delete();
+        $deleteEvent->handle($event);
 
         return $this->deleted($event);
     }
 
-    public function restore(Event $event): RedirectResponse
+    public function restore(Event $event, RestoreEventAction $action): RedirectResponse
     {
         abort_unless($this->currentUser()->can('restore', $event), 403);
 
-        $event->restore();
-        $this->restoreCascadedOverrides($event);
+        $action->handle($event);
 
         Inertia::flash('toast', ['type' => 'success', 'message' => __('Event restored.')]);
 
         return back();
-    }
-
-    /**
-     * Bring back the overrides that went down with the series, and leave the
-     * ones the user had already deleted on their own.
-     *
-     * Told apart by the exclusion list rather than by when they were deleted:
-     * deleting an override always excludes its occurrence, and two deletes a
-     * moment apart share a timestamp.
-     */
-    private function restoreCascadedOverrides(Event $series): void
-    {
-        $excluded = $series->excluded_dates ?? [];
-
-        $series->overrides()->onlyTrashed()->get()
-            ->reject(fn (Event $override): bool => in_array(
-                $override->overrides_starts_at?->utc()->format('Y-m-d H:i:s'),
-                $excluded,
-                true,
-            ))
-            ->each(fn (Event $override) => $override->restore());
     }
 
     /**
@@ -229,62 +198,6 @@ class EventController extends Controller
     }
 
     /**
-     * Store this occurrence as an event of its own. The series keeps its rule
-     * and stops generating that one, so the two never both appear.
-     */
-    private function writeOverride(UpdateEventRequest $request, Event $series, Calendar $calendar): Event
-    {
-        [$startsAt, $endsAt, $timezone] = $this->resolveEventTimes(
-            $request->boolean('all_day'),
-            $request->string('timezone')->toString() ?: null,
-            $request->string('starts_at')->toString(),
-            $request->string('ends_at')->toString(),
-        );
-
-        $occurrenceStart = $this->occurrenceStart($request);
-
-        // withTrashed: a deleted override still holds the unique slot for its
-        // occurrence, so reuse it rather than colliding with it.
-        $override = Event::withTrashed()->firstOrNew([
-            'overrides_event_id' => $series->id,
-            'overrides_starts_at' => $occurrenceStart,
-        ]);
-
-        $override->forceFill([
-            'deleted_at' => null,
-            'calendar_id' => $calendar->id,
-            'title' => $request->string('title')->toString(),
-            'description' => $request->input('description'),
-            'location' => $request->input('location'),
-            'starts_at' => $startsAt,
-            'ends_at' => $endsAt,
-            'all_day' => $request->boolean('all_day'),
-            'timezone' => $timezone,
-            // An occurrence does not carry a rule of its own.
-            'rrule' => null,
-            'overrides_event_id' => $series->id,
-            'overrides_starts_at' => $occurrenceStart,
-        ])->save();
-
-        $this->syncReminders($override, $this->requestedReminders($request) ?? []);
-        $override->reminders()->update(['sent_at' => null, 'sent_for' => null]);
-
-        return $override;
-    }
-
-    private function excludeOccurrence(?Event $series, ?CarbonInterface $startsAt): void
-    {
-        if ($series === null || $startsAt === null) {
-            return;
-        }
-
-        $excluded = $series->excluded_dates ?? [];
-        $excluded[] = CarbonImmutable::instance($startsAt)->utc()->format('Y-m-d H:i:s');
-
-        $series->forceFill(['excluded_dates' => array_values(array_unique($excluded))])->save();
-    }
-
-    /**
      * The reminders a request asks for. Null when it did not say, which on a
      * new event means inherit the calendar's defaults.
      *
@@ -306,28 +219,6 @@ class EventController extends Controller
         }
 
         return array_values(array_unique($minutes));
-    }
-
-    /**
-     * Replace an event's reminders with the requested set, keeping the delivery
-     * state of any that survive so a saved event does not remind twice.
-     *
-     * @param  array<int, int>|null  $requested
-     */
-    private function syncReminders(Event $event, ?array $requested): void
-    {
-        if ($requested === null) {
-            return;
-        }
-
-        $event->reminders()->whereNotIn('minutes_before', $requested ?: [-1])->delete();
-
-        /** @var array<int, int> $existing */
-        $existing = $event->reminders()->pluck('minutes_before')->all();
-
-        foreach (array_diff($requested, $existing) as $minutes) {
-            $event->reminders()->create(['minutes_before' => $minutes]);
-        }
     }
 
     /**
