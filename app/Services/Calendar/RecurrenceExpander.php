@@ -26,6 +26,8 @@ use Recurr\Transformer\Constraint\BetweenConstraint;
  */
 class RecurrenceExpander
 {
+    public const FREQUENCIES = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'];
+
     /**
      * @return array<int, array{starts_at: CarbonInterface, ends_at: CarbonInterface}>
      */
@@ -36,13 +38,25 @@ class RecurrenceExpander
         }
 
         $timezone = $event->timezone;
+        $start = CarbonImmutable::instance($event->starts_at)->setTimezone($timezone);
+        $end = CarbonImmutable::instance($event->ends_at)->setTimezone($timezone);
 
-        $rule = new Rule(
-            $event->rrule,
-            $event->starts_at->setTimezone($timezone)->toDateTime(),
-            $event->ends_at->setTimezone($timezone)->toDateTime(),
-            $timezone,
-        );
+        $rule = new Rule($event->rrule, $start->toDateTime(), $end->toDateTime(), $timezone);
+
+        if (! in_array($rule->getFreqAsText(), self::FREQUENCIES, true)) {
+            return [];
+        }
+
+        // Without a COUNT nothing before the window matters, and walking
+        // every occurrence since an old DTSTART can take millions of steps.
+        if ($rule->getCount() === null) {
+            $anchor = $this->anchorNear($rule, $start, $from->setTimezone($timezone));
+
+            if ($anchor->notEqualTo($start)) {
+                $rule->setStartDate($anchor->toDateTime());
+                $rule->setEndDate($anchor->add($start->diff($end))->toDateTime());
+            }
+        }
 
         $config = new ArrayTransformerConfig;
         $config->enableLastDayOfMonthFix();
@@ -76,6 +90,38 @@ class RecurrenceExpander
         }
 
         return $occurrences;
+    }
+
+    /**
+     * The series start moved forward by whole periods of the rule (FREQ times
+     * INTERVAL) to one period before the window, so the phase is unchanged.
+     */
+    private function anchorNear(Rule $rule, CarbonImmutable $start, CarbonImmutable $from): CarbonImmutable
+    {
+        $unit = match ($rule->getFreqAsText()) {
+            'DAILY' => 'day',
+            'WEEKLY' => 'week',
+            'MONTHLY' => 'month',
+            default => 'year',
+        };
+
+        // Recurr anchors these rules on the start's day of month, which adding
+        // months or years past the 28th could shift.
+        if (in_array($unit, ['month', 'year'], true) && $start->day > 28) {
+            return $start;
+        }
+
+        $elapsed = match ($unit) {
+            'day' => $start->diffInDays($from),
+            'week' => $start->diffInWeeks($from),
+            'month' => $start->diffInMonths($from),
+            default => $start->diffInYears($from),
+        };
+
+        $step = $rule->getInterval();
+        $periods = (intdiv((int) floor($elapsed), $step) - 1) * $step;
+
+        return $periods > 0 ? $start->addUnit($unit, $periods) : $start;
     }
 
     /**
