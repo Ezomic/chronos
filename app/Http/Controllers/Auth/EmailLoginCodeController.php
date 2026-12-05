@@ -33,11 +33,13 @@ class EmailLoginCodeController extends Controller
         $email = Str::lower($request->string('email')->toString());
 
         // Only existing users receive a code; a new account is created via SSO.
-        // The response is identical either way so it doesn't leak who has an account.
+        // The response, and the time it takes, is the same either way so it
+        // doesn't leak who has an account: the mail is queued and an unknown
+        // address still pays for the hashing.
         if (User::query()->where('email', $email)->exists()) {
-            $code = $this->codes->issue($this->cacheKey($email));
-
-            Mail::to($email)->send(new LoginCodeMail($code));
+            Mail::to($email)->queue(new LoginCodeMail($this->codes->issue($this->cacheKey($email))));
+        } else {
+            $this->codes->issueDiscarded();
         }
 
         $request->session()->put('login-code-email', $email);
