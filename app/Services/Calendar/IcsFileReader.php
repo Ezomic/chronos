@@ -84,6 +84,8 @@ class IcsFileReader
 
         $title = $this->stringValue($this->firstProperty($event, 'SUMMARY'));
 
+        $recurrenceId = $this->firstProperty($event, 'RECURRENCE-ID');
+
         return [
             'uid' => $this->stringValue($this->firstProperty($event, 'UID')),
             'title' => $title ?? '(no title)',
@@ -96,6 +98,10 @@ class IcsFileReader
             // Kept as written, so the event repeats after import rather than
             // arriving flattened.
             'rrule' => $rrule,
+            // Set on a moved or changed occurrence, which shares its series' UID.
+            'recurrence_id' => $recurrenceId instanceof DateTime
+                ? $this->resolveStart($recurrenceId, ! $recurrenceId->hasTime())[0]
+                : null,
         ];
     }
 
