@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api;
 
 use App\Actions\CreateEventAction;
+use App\Actions\UpdateEventAction;
 use App\Concerns\InteractsWithCurrentUser;
 use App\Concerns\ResolvesEventTimes;
 use App\Concerns\ResolvesTokenApp;
@@ -150,12 +151,11 @@ class EventController extends Controller
             : $since->toIso8601String();
     }
 
-    public function update(UpdateEventRequest $request, Event $event): JsonResponse
+    public function update(UpdateEventRequest $request, Event $event, UpdateEventAction $action): JsonResponse
     {
         $this->authorizeManaging($event);
 
         $attributes = [];
-        $moved = false;
 
         foreach (['title', 'description', 'location'] as $field) {
             if ($request->has($field)) {
@@ -177,21 +177,9 @@ class EventController extends Controller
             $attributes['ends_at'] = $endsAt;
             $attributes['all_day'] = $allDay;
             $attributes['timezone'] = $timezone;
-
-            $moved = true;
         }
 
-        if ($attributes !== []) {
-            $event->forceFill($attributes)->save();
-        }
-
-        // A moved event has to remind again rather than stay silent on a stamp
-        // from where it used to be.
-        if ($moved) {
-            $event->reminders()->update(['sent_at' => null, 'sent_for' => null]);
-        }
-
-        return $this->respond($event->refresh(), 200);
+        return $this->respond($action->handle($event, $attributes)->refresh(), 200);
     }
 
     public function destroy(Event $event): JsonResponse
