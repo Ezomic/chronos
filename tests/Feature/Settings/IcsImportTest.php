@@ -117,6 +117,47 @@ it('keeps a recurring event repeating rather than flattening it', function () {
         ->and(Event::query()->firstOrFail()->rrule)->toBe('FREQ=WEEKLY;COUNT=6');
 });
 
+it('skips an event whose rule repeats more often than daily', function () {
+    $user = User::factory()->create();
+    $calendar = $user->calendars()->where('is_default', true)->firstOrFail();
+
+    previewFile($user, icsFile(timedInvite()."\r\n".implode("\r\n", [
+        'BEGIN:VEVENT',
+        'UID:every-second',
+        'SUMMARY:Flood',
+        'DTSTART:20000101T000000Z',
+        'DTEND:20000101T000001Z',
+        'RRULE:FREQ=SECONDLY',
+        'END:VEVENT',
+    ])));
+
+    expect(session('inertia.flash_data')['icsImport']['count'] ?? null)->toBe(1);
+
+    $this->actingAs($user)->post(route('imports.store'), [
+        'token' => importToken(),
+        'calendar_id' => $calendar->id,
+    ]);
+
+    expect(Event::query()->pluck('title')->all())->toBe(['Kickoff with Acme']);
+});
+
+it('rejects a file whose only event has an unreadable rule', function () {
+    $user = User::factory()->create();
+
+    previewFile($user, icsFile(implode("\r\n", [
+        'BEGIN:VEVENT',
+        'UID:broken-rule',
+        'SUMMARY:Broken',
+        'DTSTART:20260706T090000Z',
+        'DTEND:20260706T091500Z',
+        'RRULE:INTERVAL=2',
+        'END:VEVENT',
+    ])))->assertRedirect();
+
+    expect(session('inertia.flash_data')['toast']['type'] ?? null)->toBe('error')
+        ->and(session('inertia.flash_data')['icsImport'] ?? null)->toBeNull();
+});
+
 it('imports an all-day event as a midnight-UTC span', function () {
     $user = User::factory()->create();
     $calendar = $user->calendars()->where('is_default', true)->firstOrFail();

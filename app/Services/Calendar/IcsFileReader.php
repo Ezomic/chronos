@@ -6,6 +6,8 @@ namespace App\Services\Calendar;
 
 use Carbon\CarbonImmutable;
 use DateInterval;
+use Recurr\Exception as RecurrException;
+use Recurr\Rule;
 use RuntimeException;
 use Sabre\VObject\Component;
 use Sabre\VObject\Component\VCalendar;
@@ -54,7 +56,13 @@ class IcsFileReader
                 continue;
             }
 
-            $events[] = $this->normalize($vevent, $dtstart);
+            $rrule = $this->stringValue($this->firstProperty($vevent, 'RRULE'));
+
+            if ($rrule !== null && ! $this->isSupportedRule($rrule)) {
+                continue;
+            }
+
+            $events[] = $this->normalize($vevent, $dtstart, $rrule);
         }
 
         if ($events === []) {
@@ -67,7 +75,7 @@ class IcsFileReader
     /**
      * @return array<string, mixed>
      */
-    private function normalize(VEvent $event, DateTime $dtstart): array
+    private function normalize(VEvent $event, DateTime $dtstart, ?string $rrule): array
     {
         $allDay = ! $dtstart->hasTime();
 
@@ -87,8 +95,23 @@ class IcsFileReader
             'timezone' => $timezone,
             // Kept as written, so the event repeats after import rather than
             // arriving flattened.
-            'rrule' => $this->stringValue($this->firstProperty($event, 'RRULE')),
+            'rrule' => $rrule,
         ];
+    }
+
+    /**
+     * Sub-daily rules are refused: expanding one costs far too much and the
+     * event form can neither produce nor edit them.
+     */
+    private function isSupportedRule(string $rrule): bool
+    {
+        try {
+            $rule = new Rule($rrule);
+        } catch (RecurrException) {
+            return false;
+        }
+
+        return in_array($rule->getFreqAsText(), RecurrenceExpander::FREQUENCIES, true);
     }
 
     /**

@@ -230,3 +230,47 @@ it('keeps the DST behaviour for a rule with an interval', function () {
         '2026-11-16 09:00',
     ]);
 });
+
+it('expands a daily rule that started long ago without walking every day since', function () {
+    $event = Event::factory()->create([
+        'starts_at' => CarbonImmutable::parse('1000-01-02 09:00', 'Europe/Amsterdam')->utc(),
+        'ends_at' => CarbonImmutable::parse('1000-01-02 09:30', 'Europe/Amsterdam')->utc(),
+        'timezone' => 'Europe/Amsterdam',
+        'rrule' => 'FREQ=DAILY;INTERVAL=3;BYHOUR=9,21',
+    ]);
+
+    $started = microtime(true);
+
+    $occurrences = app(RecurrenceExpander::class)->expand(
+        $event,
+        CarbonImmutable::parse('2026-10-23T00:00:00Z'),
+        CarbonImmutable::parse('2026-10-29T00:00:00Z'),
+    );
+
+    $local = collect($occurrences)->map(fn (array $o) => $o['starts_at']->setTimezone('Europe/Amsterdam')->format('Y-m-d H:i')
+        .'/'.$o['ends_at']->setTimezone('Europe/Amsterdam')->format('H:i'));
+
+    // Every third day counted from 2 January 1000, on both sides of the
+    // 25 October DST change.
+    expect($local->all())->toBe([
+        '2026-10-23 09:00/09:30',
+        '2026-10-23 21:00/21:30',
+        '2026-10-26 09:00/09:30',
+        '2026-10-26 21:00/21:30',
+    ])->and(microtime(true) - $started)->toBeLessThan(1.0);
+});
+
+it('expands a rule that repeats more often than daily to nothing', function () {
+    $event = Event::factory()->create([
+        'starts_at' => CarbonImmutable::parse('2000-01-01T09:00:00Z'),
+        'ends_at' => CarbonImmutable::parse('2000-01-01T09:15:00Z'),
+        'timezone' => 'UTC',
+        'rrule' => 'FREQ=SECONDLY',
+    ]);
+
+    expect(app(RecurrenceExpander::class)->expand(
+        $event,
+        CarbonImmutable::parse('2026-07-01T00:00:00Z'),
+        CarbonImmutable::parse('2026-07-02T00:00:00Z'),
+    ))->toBe([]);
+});
