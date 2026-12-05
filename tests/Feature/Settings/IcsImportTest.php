@@ -274,6 +274,78 @@ it('removes the upload once it has been imported', function () {
     expect(Storage::disk('local')->exists("ics-imports/{$token}.ics"))->toBeFalse();
 });
 
+it('imports a moved occurrence as an override of its series, wherever it sits in the file', function () {
+    $user = User::factory()->create();
+    $calendar = $user->calendars()->where('is_default', true)->firstOrFail();
+
+    previewFile($user, icsFile(implode("\r\n", [
+        'BEGIN:VEVENT',
+        'UID:weekly-1',
+        'RECURRENCE-ID:20260713T090000Z',
+        'SUMMARY:Standup (moved)',
+        'DTSTART:20260713T140000Z',
+        'DTEND:20260713T141500Z',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:weekly-1',
+        'SUMMARY:Standup',
+        'DTSTART:20260706T090000Z',
+        'DTEND:20260706T091500Z',
+        'RRULE:FREQ=WEEKLY;COUNT=6',
+        'END:VEVENT',
+    ])));
+
+    $this->actingAs($user)->post(route('imports.store'), [
+        'token' => importToken(),
+        'calendar_id' => $calendar->id,
+    ])->assertRedirect();
+
+    $series = Event::query()->whereNull('overrides_event_id')->sole();
+    $override = Event::query()->whereNotNull('overrides_event_id')->sole();
+
+    expect($series->rrule)->toBe('FREQ=WEEKLY;COUNT=6')
+        ->and($override->overrides_event_id)->toBe($series->id)
+        ->and($override->overrides_starts_at->utc()->format('Y-m-d H:i'))->toBe('2026-07-13 09:00')
+        ->and($override->starts_at->utc()->format('Y-m-d H:i'))->toBe('2026-07-13 14:00')
+        ->and($override->title)->toBe('Standup (moved)');
+});
+
+it('imports a UID that appears twice in one file once', function () {
+    $user = User::factory()->create();
+    $calendar = $user->calendars()->where('is_default', true)->firstOrFail();
+
+    previewFile($user, icsFile(timedInvite('same')."\r\n".timedInvite('same')."\r\n".timedInvite('other')));
+
+    $this->actingAs($user)->post(route('imports.store'), [
+        'token' => importToken(),
+        'calendar_id' => $calendar->id,
+    ])->assertRedirect();
+
+    expect(Event::query()->pluck('external_id')->sort()->values()->all())->toBe(['other', 'same']);
+});
+
+it('brings back a deleted event when its file is imported again', function () {
+    $user = User::factory()->create();
+    $calendar = $user->calendars()->where('is_default', true)->firstOrFail();
+
+    previewFile($user, icsFile(timedInvite()));
+    $this->actingAs($user)->post(route('imports.store'), [
+        'token' => importToken(),
+        'calendar_id' => $calendar->id,
+    ]);
+
+    Event::query()->sole()->delete();
+
+    previewFile($user, icsFile(timedInvite()));
+    $this->actingAs($user)->post(route('imports.store'), [
+        'token' => importToken(),
+        'calendar_id' => $calendar->id,
+    ])->assertRedirect();
+
+    expect(Event::query()->count())->toBe(1)
+        ->and(Event::withTrashed()->count())->toBe(1);
+});
+
 it('imports several events from one file', function () {
     $user = User::factory()->create();
     $calendar = $user->calendars()->where('is_default', true)->firstOrFail();
