@@ -19,6 +19,6 @@ class ProfileUpdateRequest extends FormRequest
      */
     public function rules(): array
     {
-        return $this->profileRules($this->currentUser()->id);
+        return $this->profileRules();
     }
 }

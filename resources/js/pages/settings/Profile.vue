@@ -62,7 +62,7 @@ const user = computed(() => page.props.auth.user);
         <Heading
             variant="small"
             title="Profile"
-            description="Update your name, email address and timezone"
+            description="Update your name and timezone. Your email address is managed by Thijssensoftware ID."
         />
 
         <Form
@@ -90,13 +90,10 @@ const user = computed(() => page.props.auth.user);
                     id="email"
                     type="email"
                     class="mt-1 block w-full"
-                    name="email"
                     :default-value="user.email"
-                    required
+                    readonly
                     autocomplete="username"
-                    placeholder="Email address"
                 />
-                <InputError class="mt-2" :message="errors.email" />
             </div>
 
             <div class="grid gap-2">
