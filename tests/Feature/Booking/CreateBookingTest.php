@@ -4,6 +4,7 @@ use App\Models\Booking;
 use App\Models\BookingType;
 use App\Models\Calendar;
 use App\Models\Event;
+use App\Providers\AppServiceProvider;
 use App\Services\Booking\SlotFinder;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -236,7 +237,8 @@ it('has a database-level guard on an active slot', function () {
 
 it('rate limits one address after ten attempts an hour', function () {
     foreach (range(1, 10) as $i) {
-        $this->post('/book', bookingPayload('2026-11-04 10:00', ['name' => '']))->assertSessionHasErrors('name');
+        $this->post('/book', bookingPayload('2026-11-04 10:00', ['name' => '', 'email' => "guest{$i}@example.test"]))
+            ->assertSessionHasErrors('name');
     }
 
     $this->post('/book', bookingPayload('2026-11-04 10:00'))->assertTooManyRequests();
@@ -247,11 +249,47 @@ it('rate limits one address after ten attempts an hour', function () {
 it('keys the rate limit on the connecting address, not on a header the visitor can set', function () {
     foreach (range(1, 10) as $i) {
         $this->withHeaders(['X-Forwarded-For' => "198.51.100.{$i}"])
-            ->post('/book', bookingPayload('2026-11-04 10:00', ['name' => '']))
+            ->post('/book', bookingPayload('2026-11-04 10:00', ['name' => '', 'email' => "guest{$i}@example.test"]))
             ->assertSessionHasErrors('name');
     }
 
     $this->withHeaders(['X-Forwarded-For' => '198.51.100.99'])
         ->post('/book', bookingPayload('2026-11-04 10:00'))
         ->assertTooManyRequests();
+});
+
+it('caps bookings across all addresses per day', function () {
+    foreach (range(1, AppServiceProvider::BOOKING_CREATE_GLOBAL_PER_DAY) as $i) {
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.'.intdiv($i, 256).'.'.($i % 256)])
+            ->post('/book', bookingPayload('2026-11-04 10:00', ['name' => '', 'email' => "guest{$i}@example.test"]))
+            ->assertSessionHasErrors('name');
+    }
+
+    $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+        ->post('/book', bookingPayload('2026-11-04 10:00', ['email' => 'fresh@example.test']))
+        ->assertTooManyRequests();
+
+    expect(Booking::count())->toBe(0);
+
+    $this->travel(1)->day();
+
+    $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+        ->post('/book', bookingPayload('2026-11-04 10:00', ['email' => 'fresh@example.test']))
+        ->assertRedirect();
+});
+
+it('caps bookings per guest email per day, whatever the address or letter case', function () {
+    foreach (range(1, AppServiceProvider::BOOKING_CREATE_PER_EMAIL_PER_DAY) as $i) {
+        $this->withServerVariables(['REMOTE_ADDR' => "198.51.100.{$i}"])
+            ->post('/book', bookingPayload('2026-11-04 10:00', ['name' => '']))
+            ->assertSessionHasErrors('name');
+    }
+
+    $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+        ->post('/book', bookingPayload('2026-11-04 10:00', ['email' => ' JANE@example.test ']))
+        ->assertTooManyRequests();
+
+    $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+        ->post('/book', bookingPayload('2026-11-04 10:00', ['email' => 'other@example.test']))
+        ->assertRedirect();
 });
