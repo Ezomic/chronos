@@ -56,13 +56,23 @@ class FortifyServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('login-code', function (Request $request) {
-            $throttleKey = Str::transliterate(Str::lower($request->string('email')->value()).'|'.$request->ip());
+            $email = Str::transliterate(Str::lower($request->string('email')->value()));
 
-            return Limit::perMinute(3)->by($throttleKey);
+            return [
+                Limit::perMinute(3)->by($email.'|'.$request->ip()),
+                Limit::perHour(5)->by('email:'.$email),
+            ];
         });
 
         RateLimiter::for('login-code-verify', function (Request $request) {
-            return Limit::perMinute(10)->by($request->session()->getId().'|'.$request->ip());
+            $limits = [Limit::perMinute(10)->by($request->session()->getId().'|'.$request->ip())];
+            $email = $request->session()->get('login-code-email');
+
+            if (is_string($email)) {
+                $limits[] = Limit::perHour(10)->by('email:'.$email);
+            }
+
+            return $limits;
         });
     }
 }
